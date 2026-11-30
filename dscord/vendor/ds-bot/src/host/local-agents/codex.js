@@ -154,13 +154,13 @@ export class CodexEngine {
     if (resumeId !== undefined) thread.threadId = resumeId
     const config = {
       cwd,
-      ...(instructions ? { developer_instructions: instructions } : {}),
-      ...(mode ? { sandbox_mode: mode, approval_policy: mode === 'danger-full-access' ? 'never' : 'on-request' } : {}),
+      ...(instructions ? { developerInstructions: instructions } : {}),
+      ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' ? 'never' : 'on-request' } : {}),
       ...(model && model !== 'default' ? { model } : {}),
     }
     if (thread.threadId !== undefined) {
       try {
-        await peer.request('thread/resume', { threadId: thread.threadId, config }, { timeout: 30_000 })
+        await peer.request('thread/resume', { threadId: thread.threadId, ...config }, { timeout: 30_000 })
         return thread
       } catch {
         thread.threadId = undefined
