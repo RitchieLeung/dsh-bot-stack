@@ -434,8 +434,9 @@ export function apply(ctx, config = {}) {
     const resolvedName = (sessionId && names.get(sessionId)) || trimmed;
     const roster = botRoster(statePath);
     let bot = roster.find(b => (resolvedName && b.name === resolvedName) || (sessionId && b.sessionId === sessionId));
-    if (!bot && resolvedName === '主 Bot' && mainBot?.id) {
-      bot = roster.find(b => b.id === mainBot.id) || mainBot;
+    const liveMain = currentMainBot();
+    if (!bot && resolvedName === '主 Bot' && liveMain?.id) {
+      bot = roster.find(b => b.id === liveMain.id) || liveMain;
     }
     const targetSid = bot?.sessionId || sessionId || null;
     const key = bot?.id ? `bot:${bot.id}` : (resolvedName ? `name:${resolvedName}` : (targetSid ? `sid:${targetSid}` : null));
@@ -512,25 +513,26 @@ export function apply(ctx, config = {}) {
   const notifyCounterpart = async (issue, bySessionId, summary, notified = new Set()) => {
     if (!sessionController) return;
     const label = issue.number ? `#${issue.number}` : issue.id;
+    const liveMain = currentMainBot();
     const assigneeSid = issue?.assignee?.sessionId;
     let target;
     if (assigneeSid) {
-      if (bySessionId && sameBot(bySessionId, assigneeSid)) target = { sessionId: mainBot?.sessionId, name: mainBot?.name || '主 Bot' };
+      if (bySessionId && sameBot(bySessionId, assigneeSid)) target = { sessionId: liveMain?.sessionId, name: liveMain?.name || '主 Bot' };
       else if (!bySessionId || isMainOf(bySessionId)) target = { sessionId: assigneeSid, name: issue.assignee.name || assigneeSid };
       else return; // 既不是执行人也不是主 Bot 的第三位，不打扰对侧
     } else {
       // 没有执行人：主 Bot 自己动的手就不必再通知自己，其它情况让主 Bot 接手。
-      if (!bySessionId || !isMainOf(bySessionId)) target = { sessionId: mainBot?.sessionId, name: mainBot?.name || '主 Bot' };
+      if (!bySessionId || !isMainOf(bySessionId)) target = { sessionId: liveMain?.sessionId, name: liveMain?.name || '主 Bot' };
     }
-    if (!target?.sessionId || sameBot(target.sessionId, bySessionId)) return;
-    const { key } = resolveBotTarget({ sessionId: target.sessionId, name: target.name });
-    if (key && notified.has(key)) return;
+    const resolved = resolveBotTarget({ sessionId: target?.sessionId, name: target?.name });
+    if (!resolved.sessionId || sameBot(resolved.sessionId, bySessionId)) return;
+    if (resolved.key && notified.has(resolved.key)) return;
     const text = formatSystemReminder(
       [`[事务状态变更] 事务 ${label}「${issue.title}」发生更新；请对照 \`issue-workflow\` 规则读取上下文并按职责跟进。`],
       `事务：${label}「${issue.title}」\n动态：${summary}`,
     );
-    if (await deliverBestEffort(target.sessionId, { summary: `事务 ${label}：${summary}`, text }) && key) {
-      notified.add(key);
+    if (await deliverBestEffort(resolved.sessionId, { summary: `事务 ${label}：${summary}`, text }) && resolved.key) {
+      notified.add(resolved.key);
     }
   };
 
@@ -546,7 +548,8 @@ export function apply(ctx, config = {}) {
 
   // 「启动」＝推送派工事件给主 Bot；主 Bot 按 `issue-workflow` skill 自主选人、message_bot 并登记执行人。
   const start = async (issue) => {
-    if (!mainBot?.sessionId) return { dispatched: false, reason: '找不到主 Bot 会话（检查 state.json 的 mainBotIds）' };
+    const liveMain = currentMainBot();
+    if (!liveMain?.sessionId) return { dispatched: false, reason: '找不到主 Bot 会话（检查 state.json 的 mainBotIds）' };
     if (typeof sessionController?.resolveAgent !== 'function' && typeof sessionController?.prompt !== 'function') {
       return { dispatched: false, reason: '宿主未提供 sessionController' };
     }
@@ -558,7 +561,7 @@ export function apply(ctx, config = {}) {
     }
 
     const needVision = imageTask(issue.body);
-    const roster = botRoster(statePath).filter(bot => bot.id !== mainBot.id && bot.sessionId);
+    const roster = botRoster(statePath).filter(bot => bot.id !== liveMain.id && bot.sessionId);
     if (roster.length === 0) return { dispatched: false, reason: '本机没有可派的同事（state.json 里没有其它 bot）' };
     const loads = store().loads();
     const loadTable = roster.map(bot => `   - ${bot.name}：在办 ${loads[bot.sessionId] || 0} 条`).join('\n');
@@ -590,10 +593,10 @@ export function apply(ctx, config = {}) {
     const fullIssue = store().get(issue.id);
     const contextPeers = new Set();
     for (const a of (fullIssue.consensus?.agreed || [])) {
-      if (a.kind === 'agent' && a.name && a.name !== mainBot.name) contextPeers.add(a.name);
+      if (a.kind === 'agent' && a.name && a.name !== liveMain.name) contextPeers.add(a.name);
     }
     for (const c of (fullIssue.comments || [])) {
-      if (c.authorKind === 'agent' && c.authorName && c.authorName !== mainBot.name && c.authorName !== 'Bot') {
+      if (c.authorKind === 'agent' && c.authorName && c.authorName !== liveMain.name && c.authorName !== 'Bot') {
         contextPeers.add(c.authorName);
       }
     }
@@ -619,7 +622,7 @@ export function apply(ctx, config = {}) {
     );
 
     try {
-      await sendNotice(mainBot.sessionId, { summary: `派工：${label}「${issue.title}」`, text });
+      await sendNotice(liveMain.sessionId, { summary: `派工：${label}「${issue.title}」`, text });
     } catch (error) {
       return { dispatched: false, reason: `通知主 Bot 失败：${error.message}` };
     }
@@ -652,7 +655,8 @@ export function apply(ctx, config = {}) {
       const roster = botRoster(statePath);
       const validIds = new Set(roster.map(b => b.id));
       const picked = new Set();
-      if (mainBot?.id && validIds.has(mainBot.id)) picked.add(mainBot.id);
+      const liveMain = currentMainBot();
+      if (liveMain?.id && validIds.has(liveMain.id)) picked.add(liveMain.id);
       for (const m of members) {
         const hit = roster.find(b => b.id === m || b.sessionId === m || b.name === m);
         if (hit) picked.add(hit.id);
@@ -669,7 +673,7 @@ export function apply(ctx, config = {}) {
       const room = await callKernel('create-room', {
         members: memberIds,
         name,
-        ...(mainBot?.id && picked.has(mainBot.id) ? { admin: mainBot.id } : {}),
+        ...(liveMain?.id && picked.has(liveMain.id) ? { admin: liveMain.id } : {}),
       });
       if (!room?.id) return null;
       const gateRule = autoStart
