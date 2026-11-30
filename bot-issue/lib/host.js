@@ -540,8 +540,8 @@ export function apply(ctx, config = {}) {
     const notified = new Set();
     try { await notifyReplyTarget(issue, comment, commenterSessionId, notified); } catch { /* best effort */ }
     try { await notifyMentions(issue, comment?.body, commenterSessionId, notified); } catch { /* best effort */ }
-    // 状态变更总是知会对侧（无执行人时知会主 Bot 接手）；评论只在有执行人时知会对侧，避免刷屏。
-    if (comment?.statusChange || issue?.assignee) {
+    // 只有状态变更才自动知会对侧；普通评论默认不盲目唤醒，需要对方验收/跟进请显式 @名字 或 replyTo。
+    if (comment?.statusChange) {
       try { await notifyCounterpart(issue, commenterSessionId, summaryOverride || comment?.body || '有更新', notified); } catch { /* best effort */ }
     }
   };
@@ -1058,7 +1058,7 @@ export function apply(ctx, config = {}) {
     const emptyCommentStreak = new Map();
     toolsCtx.effect(() => register({
       name: 'issue_comment',
-      description: '给事务追加一条评论（发现、结论、交接说明等），同时会出现在时间线里。支持通过 replyTo 指定回复某条历史评论并通知原评论作者。评论会直接给人看：写人话，别写工具名（issue_get 这类）、状态码（open/in_review）或版本号（v10）。有截图/产出图时用 images 一起贴上来。',
+      description: '给事务追加一条评论（发现、结论、交接说明等），同时会出现在时间线里。注意：普通评论默认不自动唤醒他人；需要主 Bot 或某位同事验收、复核或跟进时，必须在正文里显式 @名字（如 @鲸鱼、@小欣），或通过 replyTo 指定回复某条历史评论以通知原评论作者。评论会直接给人看：写人话，别写工具名（issue_get 这类）、状态码（open/in_review）或版本号（v10）。有截图/产出图时用 images 一起贴上来。',
       parameters: {
         type: 'object',
         properties: {
