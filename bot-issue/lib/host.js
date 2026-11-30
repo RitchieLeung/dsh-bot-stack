@@ -17,11 +17,11 @@
 
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { ATTACHMENT_MAX_BYTES, canReplyComment, DEFAULT_PRIORITY, openIssueStore, PRIORITIES, PRIORITY_LABELS, STATUSES, STATUS_LABELS } from './store.js';
+import { ATTACHMENT_MAX_BYTES, canReplyComment, DEFAULT_PRIORITY, openIssueStore, PRIORITIES, PRIORITY_LABELS, STATUSES, STATUS_LABELS, VIDEO_ATTACHMENT_MAX_BYTES } from './store.js';
 import { createIssueHandler } from './handler.js';
 import { startWriteback } from './writeback.js';
 import { imageTask } from './routing.js';
@@ -172,6 +172,82 @@ export function savePlannedImages({ store, issueId, planned = [] }) {
 /** 校验 + 落库，一步到位（调用方不需要自己分两段时用这个）。 */
 export function attachImages({ store, issueId, images = [] }) {
   return savePlannedImages({ store, issueId, planned: planImages(images) });
+}
+
+const VIDEO_EXT_MIME = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+};
+const VIDEO_EXT_HINT = 'mp4/m4v/webm/mov';
+export const MAX_VIDEOS_PER_CALL = 4;
+
+export function videoMimeFor(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  return VIDEO_EXT_MIME[ext] || null;
+}
+
+/** 按文件头判断视频类型（ISO BMFF ftyp → mp4/mov，EBML → webm）。 */
+export function sniffVideoMime(buffer) {
+  if (!buffer || buffer.length < 12) return null;
+  if (buffer.subarray(4, 8).toString('latin1') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('latin1');
+    return brand === 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  }
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+    return 'video/webm';
+  }
+  return null;
+}
+
+export function planVideos(videos = []) {
+  const list = Array.isArray(videos) ? videos.filter(item => typeof item === 'string' && item.trim()) : [];
+  if (list.length === 0) return [];
+  if (list.length > MAX_VIDEOS_PER_CALL) {
+    throw failure('TOO_MANY_VIDEOS', `一次最多附 ${MAX_VIDEOS_PER_CALL} 条视频（传入了 ${list.length} 条）`);
+  }
+  const home = homedir();
+  const planned = [];
+  for (const raw of list) {
+    const trimmed = raw.trim();
+    const expanded = trimmed === '~' ? home : (trimmed.startsWith('~/') ? path.join(home, trimmed.slice(2)) : trimmed);
+    if (!path.isAbsolute(expanded)) {
+      throw failure('RELATIVE_VIDEO_PATH', `视频路径必须是绝对路径或 ~ 开头：${raw}`);
+    }
+    const extMime = videoMimeFor(expanded);
+    if (!extMime) {
+      throw failure('UNSUPPORTED_VIDEO', `不支持的视频格式：${path.basename(expanded)}（只支持 ${VIDEO_EXT_HINT}）`);
+    }
+    let st;
+    try { st = statSync(expanded); } catch {
+      throw failure('VIDEO_NOT_FOUND', `找不到视频文件：${expanded}`);
+    }
+    if (!st.isFile()) throw failure('VIDEO_NOT_FOUND', `不是普通文件：${expanded}`);
+    if (st.size === 0) throw failure('EMPTY_VIDEO', `视频文件是空的：${expanded}`);
+    if (st.size > VIDEO_ATTACHMENT_MAX_BYTES) {
+      throw failure('VIDEO_TOO_LARGE', `视频太大（${(st.size / 1024 / 1024).toFixed(1)}MB），上限 ${VIDEO_ATTACHMENT_MAX_BYTES / 1024 / 1024}MB：${path.basename(expanded)}`);
+    }
+    const buffer = readFileSync(expanded);
+    const sniffed = sniffVideoMime(buffer);
+    if (!sniffed) {
+      throw failure('NOT_A_VIDEO', `${path.basename(expanded)} 的内容不是支持的视频格式（mp4/webm/mov）`);
+    }
+    planned.push({ name: path.basename(expanded), mime: sniffed, buffer });
+  }
+  return planned;
+}
+
+export function savePlannedVideos({ store, issueId, planned = [] }) {
+  const attachments = [];
+  const marks = [];
+  for (const item of planned) {
+    const saved = store().addAttachment({ issueId, name: item.name, mime: item.mime, buffer: item.buffer });
+    const safeName = saved.name || item.name;
+    attachments.push({ id: saved.id, url: saved.url, name: safeName });
+    marks.push(`![${safeName}](${saved.url})`);
+  }
+  return { markdown: marks.join('\n'), attachments };
 }
 
 /**
@@ -731,13 +807,47 @@ export function apply(ctx, config = {}) {
         const file = store().getAttachment(id);
         if (!file) return new Response('not found', { status: 404 });
         try {
+          const total = statSync(file.filePath).size;
+          const baseHeaders = {
+            'Content-Type': file.mime,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            'Content-Disposition': `inline; filename="${encodeURIComponent(file.name || file.id)}"`,
+          };
+          const rangeHeader = request.headers.get('range');
+          if (rangeHeader) {
+            const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+            if (!m) return new Response('invalid range', { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
+            let start = m[1] === '' ? null : Number(m[1]);
+            let end = m[2] === '' ? null : Number(m[2]);
+            if (start === null && end !== null) {
+              start = Math.max(0, total - end);
+              end = total - 1;
+            } else {
+              start = start ?? 0;
+              end = end === null ? total - 1 : Math.min(end, total - 1);
+            }
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
+              return new Response('range not satisfiable', { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
+            }
+            const length = end - start + 1;
+            const buf = Buffer.allocUnsafe(length);
+            const fh = await open(file.filePath, 'r');
+            try { await fh.read(buf, 0, length, start); } finally { await fh.close(); }
+            return new Response(buf, {
+              status: 206,
+              headers: {
+                ...baseHeaders,
+                'Content-Range': `bytes ${start}-${end}/${total}`,
+                'Content-Length': String(length),
+              },
+            });
+          }
           const bytes = await readFile(file.filePath);
           return new Response(bytes, {
             headers: {
-              'Content-Type': file.mime,
+              ...baseHeaders,
               'Content-Length': String(bytes.byteLength),
-              'Cache-Control': 'private, max-age=31536000, immutable',
-              'Content-Disposition': `inline; filename="${encodeURIComponent(file.name || file.id)}"`,
             },
           });
         } catch {
@@ -792,6 +902,11 @@ export function apply(ctx, config = {}) {
             items: { type: 'string' },
             description: '要附到正文里的本地图片绝对路径（png/jpg/jpeg/gif/webp/svg，最多 8 张）',
           },
+          videos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要附到正文里的本地视频绝对路径（mp4/m4v/webm/mov，最多 4 条，单条 ≤100MB；界面会直接渲染播放器）',
+          },
         },
         required: ['title'],
       },
@@ -801,15 +916,18 @@ export function apply(ctx, config = {}) {
       },
       async execute(args, exec) {
         const actor = caller(exec, nameOf, isMainOf);
-        // 先把图片全部校验完再建事务：任何一张坏掉都不该留下半成品事务。
+        // 先把图片/视频全部校验完再建事务：任何一条坏掉都不该留下半成品事务。
         const planned = planImages(args.images);
+        const plannedVideos = planVideos(args.videos);
         const issue = store().create({
           title: args.title, body: args.body, parentId: args.parentId, priority: args.priority,
           tags: args.tags !== undefined ? args.tags : args.type,
           createdBy: 'agent', createdByName: actor.name,
         });
         // 附件要挂 issueId，所以只能先建事务再补正文。
-        const { markdown } = savePlannedImages({ store, issueId: issue.id, planned });
+        const { markdown: imgMd } = savePlannedImages({ store, issueId: issue.id, planned });
+        const { markdown: vidMd } = savePlannedVideos({ store, issueId: issue.id, planned: plannedVideos });
+        const markdown = [imgMd, vidMd].filter(Boolean).join('\n\n');
         if (!markdown) return { id: issue.id, status: issue.status, priority: issue.priority };
         const updated = store().update(issue.id, { body: [issue.body, markdown].filter(Boolean).join('\n\n') }, actor);
         return { id: updated.id, status: updated.status, priority: updated.priority };
@@ -946,6 +1064,11 @@ export function apply(ctx, config = {}) {
             items: { type: 'string' },
             description: '要追加到正文末尾的本地图片绝对路径（png/jpg/jpeg/gif/webp/svg，最多 8 张）；不传 body 时追加到现有正文',
           },
+          videos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要追加到正文末尾的本地视频绝对路径（mp4/m4v/webm/mov，最多 4 条，单条 ≤100MB）；不传 body 时追加到现有正文',
+          },
           expectedVersion: { type: 'integer', description: 'issue_get 读到的 version，不一致会拒绝写入' },
         },
         required: ['id'],
@@ -957,10 +1080,13 @@ export function apply(ctx, config = {}) {
       async execute(args, exec) {
         const actor = caller(exec, nameOf, isMainOf);
         const before = store().get(args.id);
-        // 先校验全部图片，再落库：校验失败时一行都不写。
+        // 先校验全部图片和视频，再落库：校验失败时一行都不写。
         const planned = planImages(args.images);
-        // 只带 images 时追加到现有正文末尾，不能把正文清空。
-        const { markdown } = savePlannedImages({ store, issueId: before.id, planned });
+        const plannedVideos = planVideos(args.videos);
+        // 只带 images/videos 时追加到现有正文末尾，不能把正文清空。
+        const { markdown: imgMd } = savePlannedImages({ store, issueId: before.id, planned });
+        const { markdown: vidMd } = savePlannedVideos({ store, issueId: before.id, planned: plannedVideos });
+        const markdown = [imgMd, vidMd].filter(Boolean).join('\n\n');
         const body = markdown
           ? [args.body !== undefined ? args.body : before.body, markdown].filter(Boolean).join('\n\n')
           : args.body;
@@ -1058,12 +1184,12 @@ export function apply(ctx, config = {}) {
     const emptyCommentStreak = new Map();
     toolsCtx.effect(() => register({
       name: 'issue_comment',
-      description: '给事务追加一条评论（发现、结论、交接说明等），同时会出现在时间线里。注意：普通评论默认不自动唤醒他人；需要主 Bot 或某位同事验收、复核或跟进时，必须在正文里显式 @名字（如 @鲸鱼、@小欣），或通过 replyTo 指定回复某条历史评论以通知原评论作者。评论会直接给人看：写人话，别写工具名（issue_get 这类）、状态码（open/in_review）或版本号（v10）。有截图/产出图时用 images 一起贴上来。',
+      description: '给事务追加一条评论（发现、结论、交接说明等），同时会出现在时间线里。注意：普通评论默认不自动唤醒他人；需要主 Bot 或某位同事验收、复核或跟进时，必须在正文里显式 @名字（如 @鲸鱼、@小欣），或通过 replyTo 指定回复某条历史评论以通知原评论作者。评论会直接给人看：写人话，别写工具名（issue_get 这类）、状态码（open/in_review）或版本号（v10）。有截图/产出图时用 images 一起贴上来，有视频成片时用 videos 一起贴上来（界面会直接渲染播放器）。',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'issue id 或 #编号（如 #12）' },
-          body: { type: 'string', description: '必填：评论正文内容（即使附带 images 也请写一句简短说明）' },
+          body: { type: 'string', description: '必填：评论正文内容（即使附带 images/videos 也请写一句简短说明）' },
           replyTo: { type: 'integer', description: '可选：要回复那条评论的编号（从事务详情时间线里方括号中的数字读取，如 42）' },
           agree: { type: 'boolean', description: '仅在「讨论中」状态有效：设为 true 表示你已理解需求并确认方案可行（签字达成共识）' },
           images: {
@@ -1071,29 +1197,34 @@ export function apply(ctx, config = {}) {
             items: { type: 'string' },
             description: '要贴进评论的本地图片绝对路径（png/jpg/jpeg/gif/webp/svg，最多 8 张）。',
           },
+          videos: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要贴进评论的本地视频绝对路径（mp4/m4v/webm/mov，最多 4 条，单条 ≤100MB；界面会直接渲染播放器）。',
+          },
         },
         required: ['id', 'body'],
       },
       output: {
         schema: {
           type: 'object',
-          properties: { id: { type: 'integer' }, images: { type: 'integer' }, replyTo: { type: 'boolean' } },
+          properties: { id: { type: 'integer' }, images: { type: 'integer' }, videos: { type: 'integer' }, replyTo: { type: 'boolean' } },
           additionalProperties: false,
         },
-        render: (_args, value) => [{
-          type: 'text',
-          text: value?.replyTo
-            ? (value?.images ? `回复已添加（含 ${value.images} 张图）。` : '回复已添加。')
-            : (value?.images ? `评论已添加（含 ${value.images} 张图）。` : '评论已添加。'),
-        }],
+        render: (_args, value) => {
+          const media = [value?.images ? `${value.images} 张图` : '', value?.videos ? `${value.videos} 条视频` : ''].filter(Boolean).join('、');
+          const prefix = value?.replyTo ? '回复已添加' : '评论已添加';
+          return [{ type: 'text', text: media ? `${prefix}（含 ${media}）。` : `${prefix}。` }];
+        },
       },
       async execute(args, exec) {
         const issue = store().get(args.id);
-        // 先校验图片、回复目标和正文，再落库：校验失败不该留下孤儿附件。
+        // 先校验图片、视频、回复目标和正文，再落库：校验失败不该留下孤儿附件。
         const planned = planImages(args.images);
+        const plannedVideos = planVideos(args.videos);
         const text = String(args.body || '').trim();
         const streakKey = String(exec?.agent?.id || exec?.session?.id || 'global');
-        if (!text && !planned.length) {
+        if (!text && !planned.length && !plannedVideos.length) {
           const streak = (emptyCommentStreak.get(streakKey) || 0) + 1;
           emptyCommentStreak.set(streakKey, streak);
           if (streak >= 3) {
@@ -1109,8 +1240,9 @@ export function apply(ctx, config = {}) {
             throw failure('INVALID_REPLY_TO', target ? '状态或指派记录不能回复' : '找不到要回复的评论');
           }
         }
-        const { markdown, attachments } = savePlannedImages({ store, issueId: issue.id, planned });
-        const body = [text, markdown].filter(Boolean).join('\n\n');
+        const { markdown: imgMd, attachments: imgAtts } = savePlannedImages({ store, issueId: issue.id, planned });
+        const { markdown: vidMd, attachments: vidAtts } = savePlannedVideos({ store, issueId: issue.id, planned: plannedVideos });
+        const body = [text, imgMd, vidMd].filter(Boolean).join('\n\n');
 
         const actor = caller(exec, nameOf, isMainOf);
         const isAgree = args.agree === true && issue.status === 'discussing';
@@ -1122,11 +1254,12 @@ export function apply(ctx, config = {}) {
           kind: isAgree ? 'agree' : 'comment',
           replyToId,
         });
+        const mediaLabel = [imgAtts.length ? `${imgAtts.length} 张图` : '', vidAtts.length ? `${vidAtts.length} 条视频` : ''].filter(Boolean).join('、');
         const summary = isAgree
           ? `已确认讨论方案：${text.slice(0, 80)}`
-          : (attachments.length ? `新增评论（${attachments.length} 张图）` : (replyToId ? '回复了评论' : '新增评论'));
+          : (mediaLabel ? `新增评论（${mediaLabel}）` : (replyToId ? '回复了评论' : '新增评论'));
         await notifyActivity(store().get(issue.id), value, actor.id, summary);
-        return { id: value.id, images: attachments.length, replyTo: Boolean(value.replyToId) };
+        return { id: value.id, images: imgAtts.length, videos: vidAtts.length, replyTo: Boolean(value.replyToId) };
       },
     }), 'bot-issue: tool comment');
   });

@@ -168,6 +168,9 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
 .is-md a{color:var(--dsw-alias-brand-primary);text-decoration:none}
 .is-md a:hover{text-decoration:underline}
 .is-md img{max-width:100%;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);margin:6px 0;display:block}
+.is-md .is-video-wrap{margin:8px 0;max-width:100%}
+.is-md .is-video{max-width:100%;max-height:420px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:#000;display:block}
+.is-md .is-video-cap{font-size:12px;color:var(--dsw-alias-label-secondary);margin-top:4px}
 .is-md .is-math{padding:10px 12px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:9px;font-family:ui-monospace,Menlo,monospace;font-size:12.3px;white-space:pre-wrap;margin:0 0 12px;color:var(--dsw-alias-label-secondary)}
 .is-ref{color:var(--dsw-alias-brand-primary);font-weight:600;cursor:pointer;font-variant-numeric:tabular-nums}
 .is-ref:hover{text-decoration:underline}
@@ -666,6 +669,20 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
       return nodes;
     }
 
+    function isVideoMedia(alt, href) {
+      const target = `${alt || ''} ${href || ''}`;
+      return /\.(?:mp4|m4v|webm|mov)(?:$|[?#\s])/i.test(target);
+    }
+
+    function renderMedia(key, href, alt) {
+      if (isVideoMedia(alt, href)) {
+        return h('figure', { key, className: 'is-video-wrap' },
+          h('video', { src: href, controls: true, playsInline: true, preload: 'metadata', className: 'is-video' }),
+          alt ? h('figcaption', { className: 'is-video-cap' }, alt) : null);
+      }
+      return h('img', { key, src: href, alt: alt || '', loading: 'lazy' });
+    }
+
     function renderInline(runs, ctx) {
       const nodes = [];
       let key = 0;
@@ -676,7 +693,7 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
         else if (run.type === 'em') nodes.push(h('em', { key: key++ }, run.text));
         else if (run.type === 'del') nodes.push(h('del', { key: key++ }, run.text));
         else if (run.type === 'link') nodes.push(h('a', { key: key++, href: run.href, target: '_blank', rel: 'noreferrer' }, run.text));
-        else if (run.type === 'image') nodes.push(h('img', { key: key++, src: run.href, alt: run.alt || '', loading: 'lazy' }));
+        else if (run.type === 'image') nodes.push(renderMedia(key++, run.href, run.alt));
       }
       return nodes;
     }
@@ -698,7 +715,7 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
         if (block.type === 'math') return h('div', { key: index, className: 'is-math' }, block.text);
         if (block.type === 'quote') return h('blockquote', { key: index }, renderBlocks(parseMarkdown(block.text), ctx));
         if (block.type === 'hr') return h('hr', { key: index });
-        if (block.type === 'image') return h('img', { key: index, src: block.href, alt: block.alt || '', loading: 'lazy' });
+        if (block.type === 'image') return renderMedia(index, block.href, block.alt);
         if (block.type === 'list') return renderListNodes(listTree(block.items), block.ordered, `l${index}`, ctx);
         if (block.type === 'table') {
           return h('table', { key: index },
@@ -937,9 +954,9 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
         applyEditorText({ text: `${text.slice(0, start)}${snippet}${text.slice(end)}`, start: pos, end: pos });
       };
 
-      /** 粘贴 / 拖入 / 点按钮：图片先传到 /api/bot-issue?action=upload，再把 markdown 插进正文。 */
+      /** 粘贴 / 拖入 / 点按钮：图片或视频先传到 /api/bot-issue?action=upload，再把 markdown 插进正文。 */
       const uploadFiles = async (fileList) => {
-        const files = Array.from(fileList || []).filter(file => file && typeof file.type === 'string' && file.type.startsWith('image/'));
+        const files = Array.from(fileList || []).filter(file => file && typeof file.type === 'string' && (file.type.startsWith('image/') || /^video\/(mp4|webm|quicktime)$/.test(file.type)));
         if (!files.length) return;
         setUploadError(null);
         for (const file of files) {
@@ -953,7 +970,8 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
             });
             const mime = (/^data:([^;]+)/.exec(dataUrl) || [])[1] || file.type;
             const result = await call('upload', { id: issueId, name: file.name, mime, data: dataUrl });
-            insertMarkdown(`\n![${result.image.name || '图片'}](${result.image.url})\n`);
+            const fallbackName = mime.startsWith('video/') ? '视频.mp4' : '图片';
+            insertMarkdown(`\n![${result.image.name || fallbackName}](${result.image.url})\n`);
           } catch (caught) {
             setUploadError(caught);
           } finally {
@@ -1041,7 +1059,7 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
               h('path', { d: 'M2 8h12' }),
             )),
             h('input', {
-              ref: fileRef, type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' },
+              ref: fileRef, type: 'file', accept: 'image/*,video/mp4,video/webm,video/quicktime', multiple: true, style: { display: 'none' },
               onChange: event => { uploadFiles(event.target.files); event.target.value = ''; },
             })),
           h('textarea', {

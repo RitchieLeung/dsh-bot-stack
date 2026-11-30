@@ -134,9 +134,10 @@ function assertTitle(title) {
   return title.trim().slice(0, 200);
 }
 
-/** 附件（图片）的限制：只收图片，单张 10MB 以内。 */
+/** 附件限制：图片单张 10MB 以内，视频（mp4/webm/mov）单条 100MB 以内。 */
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
-const ATTACHMENT_MIME = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml)$/;
+export const VIDEO_ATTACHMENT_MAX_BYTES = 100 * 1024 * 1024;
+const ATTACHMENT_MIME = /^(?:image\/(png|jpeg|jpg|gif|webp|svg\+xml)|video\/(mp4|webm|quicktime))$/;
 
 export function openIssueStore({ dbPath, attachmentsDir = null }) {
   if (!dbPath) throw failure('NO_DB_PATH', '缺少数据库路径');
@@ -670,15 +671,22 @@ export function openIssueStore({ dbPath, attachmentsDir = null }) {
    * 存一张图：base64 → 文件（按内容 hash 命名，重复上传天然去重）+ 一行元数据。
    * 返回可直接放进 markdown 的 url。
    */
-  function addAttachment({ issueId = null, name = '', mime, data }) {
+  function addAttachment({ issueId = null, name = '', mime, data, buffer: rawBuffer }) {
     if (!filesDir) throw failure('NO_ATTACHMENTS_DIR', '这个库没有配置附件目录');
-    if (typeof mime !== 'string' || !ATTACHMENT_MIME.test(mime)) throw failure('INVALID_MIME', `只支持图片：${mime || '(空)'}`);
-    const base64 = typeof data === 'string' ? data.replace(/^data:[^;]+;base64,/, '') : '';
-    if (!base64) throw failure('INVALID_DATA', '图片内容是空的');
+    if (typeof mime !== 'string' || !ATTACHMENT_MIME.test(mime)) throw failure('INVALID_MIME', `只支持图片或视频（mp4/webm/mov）：${mime || '(空)'}`);
+    const isVideo = mime.startsWith('video/');
+    const maxBytes = isVideo ? VIDEO_ATTACHMENT_MAX_BYTES : ATTACHMENT_MAX_BYTES;
+    const label = isVideo ? '视频' : '图片';
     let buffer;
-    try { buffer = Buffer.from(base64, 'base64'); } catch { throw failure('INVALID_DATA', '图片内容不是合法的 base64'); }
-    if (!buffer.length) throw failure('INVALID_DATA', '图片内容是空的');
-    if (buffer.length > ATTACHMENT_MAX_BYTES) throw failure('TOO_LARGE', `图片太大（${(buffer.length / 1024 / 1024).toFixed(1)}MB），上限 ${ATTACHMENT_MAX_BYTES / 1024 / 1024}MB`);
+    if (Buffer.isBuffer(rawBuffer)) {
+      buffer = rawBuffer;
+    } else {
+      const base64 = typeof data === 'string' ? data.replace(/^data:[^;]+;base64,/, '') : '';
+      if (!base64) throw failure('INVALID_DATA', `${label}内容是空的`);
+      try { buffer = Buffer.from(base64, 'base64'); } catch { throw failure('INVALID_DATA', `${label}内容不是合法的 base64`); }
+    }
+    if (!buffer.length) throw failure('INVALID_DATA', `${label}内容是空的`);
+    if (buffer.length > maxBytes) throw failure('TOO_LARGE', `${label}太大（${(buffer.length / 1024 / 1024).toFixed(1)}MB），上限 ${maxBytes / 1024 / 1024}MB`);
     const id = createHash('sha256').update(buffer).digest('hex').slice(0, 16);
     mkdirSync(filesDir, { recursive: true });
     writeFileSync(path.join(filesDir, id), buffer);
