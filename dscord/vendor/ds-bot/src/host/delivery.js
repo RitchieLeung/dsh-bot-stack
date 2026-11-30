@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
-import { headOf, textOf } from './text.js'
+import { headOf, stripAudienceTag, textOf } from './text.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -87,9 +87,10 @@ export function install(rt) {
     const agent = await resolveAgent(targetSessionId)
     // A steered message cuts into a running turn at its next step; a follow-up
     // queues for the next turn (see turns.js for how each is routed).
+    const bodyText = (role === 'reply' || role === 'request') ? stripAudienceTag(text) : text
     const message = createUserMessage({
       content: [
-        { type: 'text', text: `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, asker })}\n${text}` },
+        { type: 'text', text: `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, asker })}\n${bodyText}` },
         ...images.map(attachment => ({ type: 'image', attachment })),
         ...files.map(attachment => ({ type: 'file', attachment })),
       ],
@@ -103,8 +104,8 @@ export function install(rt) {
       // a failed delivery as delivered. The whole text is in its file, or in the
       // Session it goes to; exchangeText reads it back there. Resends keep any
       // existing record; only a merged request replaces it with its added text.
-      const kept = headOf(text, TEXT_KEPT)
-      const whole = length !== undefined ? { length, files } : kept.length < text.length ? { length: text.length, sessionId: targetSessionId } : {}
+      const kept = headOf(bodyText, TEXT_KEPT)
+      const whole = length !== undefined ? { length, files } : kept.length < bodyText.length ? { length: bodyText.length, sessionId: targetSessionId } : {}
       const entry = { id: exchangeId, from: fromId, to: toId, text: kept, ...whole, role, time: Date.now(), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}) }
       const earlier = state.exchanges.findIndex(other => other.id === exchangeId)
       if (earlier === -1) state.exchanges.push(entry)

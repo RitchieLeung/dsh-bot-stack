@@ -672,7 +672,7 @@ export class WorkCore {
   async notifyTimeoutCheck(task) {
     const health = this.taskHealthText(task);
     const prompt = [
-      `【任务超时巡检提醒（第 ${task.timeoutCheckCount || 1} 次）】`,
+      `⏰ [超时巡检 · ${task.id}] 任务超时巡检提醒（第 ${task.timeoutCheckCount || 1} 次）`,
       '以下后台工作者已运行超过巡检阈值，系统**没有强行打断**它。请你先核查它的状态是否合理：',
       '',
       health,
@@ -910,6 +910,13 @@ export class WorkCore {
     if (task.status === 'unknown') return `「${task.title}」在宿主重启时还没有结束，结果不确定。我没有自动重做，需要的话告诉我。`;
     const joined = task.joined ? '你问的和另一位成员先前的请求是同一件事，下面是那份结果。\n\n' : '';
     return `${task.by ? `${task.by}：` : ''}「${task.title}」${task.status === 'done' ? '完成了' : '没有完成'}。\n\n${joined}${task.reply || task.summary || ''}`.trim();
+  }
+
+  /** Front-session version of resultText: prefixes the worker source so Classic Agent Mode never mistakes it for a user message. */
+  frontResultText(task, message) {
+    const body = this.resultText(task, message);
+    const label = message?.kind === 'question' ? `⚙️ [工作者提问 · ${task.id}]` : `⚙️ [工作者汇报 · ${task.id}]`;
+    return `${label}\n${body}`;
   }
 
   /** Record a delivered result for the front's next turn. */

@@ -47,3 +47,11 @@ export const createClock = (timeZone) => {
   })
   return time => (Number.isFinite(time) ? clockFormat.format(time).replace(',', '') : '?')
 }
+
+const AUDIENCE_TAG_LINE = /^(?:>\s*)?(?:💬|🤖|⚙️|📌)\s*\*\*【[^】\n]+】\*\*[：:]?[ \t]*(?:\r?\n|$)/
+
+export function stripAudienceTag(text) {
+  if (typeof text !== 'string') return text
+  const stripped = text.replace(AUDIENCE_TAG_LINE, '')
+  return stripped.trim() ? stripped : text
+}

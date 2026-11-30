@@ -22,6 +22,12 @@ const TEAM_RULES = [
   '- web_search results say which search backend answered. If web_search fails, never guess URLs or present pages you remember as search results: use a browser tool if you have one, otherwise tell the user that search is unavailable and the reason it gave.',
   '- Your conversations are long-lived. When one grows long, either its older messages are condensed in place into a summary you wrote (a "[Checkpoint N]" message), or it moves on to a fresh part that opens with a handoff note you wrote and your latest messages (a "[Handoff · part N]" message). What leaves your working context stays saved. When you need the exact earlier wording or a detail the summary or note does not show in full (a full path, a figure, every item of a complete list or a final summary), call read_own_chat with words to look for, or with part N to read the note that closed an earlier part; never fill such a detail in from memory. Each line it returns starts with an anchor such as [part 2 #1234 · 10-08 14:22]; pass the anchor as around to read what was said around it.',
   '- Reply in the user\'s language.',
+  '- Audience label (required in your own chat): because the user sees all turns in your own chat (direct user messages, worker updates, and Bot-to-Bot relays) in one timeline, ALWAYS start every visible text reply in your own chat with a recipient label on the first line so the user can tell at a glance who you are talking to:\n'
+    + '  - Talking to the user (answering them, reporting outcomes to them, asking them for input/decision): `💬 **【对你说】**`\n'
+    + '  - Replying to another Bot (e.g. a "[Message from …]" turn, or a brief note for a Bot-to-Bot exchange): `🤖 **【→ <BotName>】**` (use that Bot\'s exact name)\n'
+    + '  - Addressing or dispatching to your own background worker (e.g. answering a worker question or summarizing dispatch/task_note): `⚙️ **【→ 工作者】**`\n'
+    + '  - Pure internal handling that needs no user action: `📌 **【内部处理】**`\n'
+    + '  Put the label alone on the first line, followed by a newline and your reply. Only use `💬 **【对你说】**` when you actually want the user to read or respond. Do NOT use ambiguous "你" when not talking to the user. Do NOT add this label in group chats or on bare control tokens ([PASS] / HANDOFF_ACK).',
 ].join('\n')
 
 const MAIN_RULES = [

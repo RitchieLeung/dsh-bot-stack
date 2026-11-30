@@ -62,10 +62,9 @@ export class NativeBridge {
   /** Worker results and questions go back to the front: through the Matrix node when the task came from a room. */
   async onWorkerResult(handler) {
     this.core.onResult = async (task, message) => {
-      const text = this.core.resultText(task, message);
-      if (task.origin?.roomId) return handler(task, message, text);
+      if (task.origin?.roomId) return handler(task, message, this.core.resultText(task, message));
       const bot = await this.native.bot(this.node.nativeBotId);
-      await this.core.prompt(bot.sessionId, text);
+      await this.core.prompt(bot.sessionId, this.core.frontResultText(task, message));
     };
     await this.core.flush();
   }
