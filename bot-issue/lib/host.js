@@ -616,7 +616,27 @@ export function apply(ctx, config = {}) {
     const notified = new Set();
     try { await notifyReplyTarget(issue, comment, commenterSessionId, notified); } catch { /* best effort */ }
     try { await notifyMentions(issue, comment?.body, commenterSessionId, notified); } catch { /* best effort */ }
-    // 只有状态变更才自动知会对侧；普通评论默认不盲目唤醒，需要对方验收/跟进请显式 @名字 或 replyTo。
+    // 用户发表的普通评论若未 @任何人 也未 replyTo，默认唤醒主 Bot 跟进（无主 Bot 时唤醒执行人）；
+    // Bot 发表的普通评论仍保持仅在显式 @名字 / replyTo / 状态变更时唤醒，避免 Bot 间互相刷屏。
+    if (comment?.authorKind === 'user' && notified.size === 0) {
+      const liveMain = currentMainBot();
+      const target = liveMain?.sessionId
+        ? { sessionId: liveMain.sessionId, name: liveMain.name || '主 Bot' }
+        : (issue?.assignee?.sessionId ? { sessionId: issue.assignee.sessionId, name: issue.assignee.name || issue.assignee.sessionId } : null);
+      const resolved = resolveBotTarget({ sessionId: target?.sessionId, name: target?.name });
+      if (resolved.sessionId) {
+        const label = issue.number ? `#${issue.number}` : issue.id;
+        const text = formatSystemReminder(
+          [`[用户事务评论] 用户在事务 ${label}「${issue.title}」发表了新评论；请遵循 \`issue-workflow\` 规则及时跟进并回复用户。`],
+          `用户评论：\n${comment.body || ''}`,
+        );
+        try {
+          if (await deliverBestEffort(resolved.sessionId, { summary: `${label} 收到用户新评论`, text }) && resolved.key) {
+            notified.add(resolved.key);
+          }
+        } catch { /* best effort */ }
+      }
+    }
     if (comment?.statusChange) {
       try { await notifyCounterpart(issue, commenterSessionId, summaryOverride || comment?.body || '有更新', notified); } catch { /* best effort */ }
     }
