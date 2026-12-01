@@ -430,7 +430,9 @@ export class WorkCore {
       dir = path.join(this.node.directory, 'workers', task.id);
       await mkdir(path.join(dir, 'outputs'), { recursive: true });
       const presets = this.ctx.get?.('agentPresets');
-      const preset = presets && (await presets.list()).some(item => item.id === 'standard' && !item.broken) ? { agentPreset: 'standard' } : {};
+      const presetList = presets ? await presets.list() : [];
+      const chosenPreset = ['full-access', 'danger-full-access', 'standard'].find(id => presetList.some(item => item.id === id && !item.broken));
+      const preset = chosenPreset ? { agentPreset: chosenPreset } : {};
       ({ sessionId } = await this.ctx.sessionController.create({ cwd: dir, ...preset }));
     } else {
       await mkdir(path.join(dir, 'outputs'), { recursive: true });

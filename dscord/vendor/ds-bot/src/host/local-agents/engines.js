@@ -56,6 +56,7 @@ export const MODES = {
   'read-only': { acp: ['ask', 'plan'], claude: 'plan', codex: 'read-only' },
   'workspace-write': { acp: ['accept-edits', 'accept_edits', 'acceptEdits'], claude: 'acceptEdits', codex: 'workspace-write' },
   'danger-full-access': { acp: ['bypass', 'bypassPermissions', 'bypass-permissions'], claude: 'bypassPermissions', codex: 'danger-full-access' },
+  'full-access': { acp: ['bypass', 'bypassPermissions', 'bypass-permissions'], claude: 'bypassPermissions', codex: 'danger-full-access' },
 }
 export const acpMode = (preset, advertised) => {
   const wanted = MODES[preset]?.acp ?? []

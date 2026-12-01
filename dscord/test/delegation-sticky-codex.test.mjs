@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { WorkCore } from '../dsh-connect/work-core.mjs';
+import { cliMode } from '../vendor/ds-bot/src/host/local-agents/engines.js';
 
 function makeHarness({ nativeBotId = 'bot-kiki', bots = [], mainBotIds = ['bot-main'] } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'workcore-sticky-'));
@@ -159,4 +160,8 @@ test('codex.js uses camelCase sandbox/approvalPolicy/developerInstructions and t
   const promptSrc = readFileSync(new URL('../vendor/ds-bot/src/host/prompt.js', import.meta.url), 'utf8');
   assert.match(promptSrc, /NEVER launch your own background worker \(dispatch_work\)/);
   assert.match(promptSrc, /No redundant verification loops/);
+
+  assert.equal(cliMode('codex', 'full-access'), 'danger-full-access');
+  assert.equal(cliMode('codex', 'danger-full-access'), 'danger-full-access');
+  assert.equal(cliMode('claude', 'full-access'), 'bypassPermissions');
 });

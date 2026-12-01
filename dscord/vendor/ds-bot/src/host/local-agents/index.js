@@ -83,8 +83,8 @@ export function install(rt) {
       const bot = rt.botOf(rt.selfOf(sessionId))
       const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
       // Ephemeral background workers have no human to click approval prompts;
-      // run them with full-access so mounted repos and git workflows don't stall.
-      if (bot === undefined && room === undefined) return 'full-access'
+      // run them with danger-full-access so mounted repos and git workflows don't stall.
+      if (bot === undefined && room === undefined) return 'danger-full-access'
       return room?.permission ?? bot?.permission ?? 'workspace-write'
     },
     cwdFor: async (sessionId) => {
