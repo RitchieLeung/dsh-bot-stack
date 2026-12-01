@@ -1548,7 +1548,9 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
       for (const fn of unreadStore.listeners) fn(unreadStore.count, unreadStore);
     };
     let seenMigrated = false;
+    const boardCache = { meta: null, itemsByKey: new Map() };
     const applyMetaSnapshot = async (meta) => {
+      if (meta && typeof meta === 'object') boardCache.meta = meta;
       syncNotifyState();
       processMetaNotifications(meta);
       let serverSeen = meta.seen;
@@ -2025,19 +2027,19 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
     }
 
     function Panel() {
-      const [statuses, setStatuses] = React.useState(null);
-      const [counts, setCounts] = React.useState({});
-      const [tags, setTags] = React.useState([]);
+      const [statuses, setStatuses] = React.useState(() => (Array.isArray(boardCache.meta?.statuses) ? boardCache.meta.statuses : null));
+      const [counts, setCounts] = React.useState(() => (boardCache.meta?.counts && typeof boardCache.meta.counts === 'object' ? boardCache.meta.counts : {}));
+      const [tags, setTags] = React.useState(() => (Array.isArray(boardCache.meta?.tags) ? boardCache.meta.tags : (Array.isArray(boardCache.meta?.types) ? boardCache.meta.types : [])));
       const [filter, setFilter] = React.useState('open');
       const [priorityFilter, setPriorityFilter] = React.useState('all');
       const [view, setView] = React.useState('list'); // list | new | detail
       const [detailId, setDetailId] = React.useState(null);
       const [focusSeq, setFocusSeq] = React.useState(0);
-      const [items, setItems] = React.useState([]);
+      const [items, setItems] = React.useState(() => boardCache.itemsByKey.get('open|all') || []);
       const [error, setError] = React.useState(null);
       const [busyId, setBusyId] = React.useState(null);
       const [note, setNote] = React.useState(null);
-      const [roster, setRoster] = React.useState([]);
+      const [roster, setRoster] = React.useState(() => (Array.isArray(boardCache.meta?.roster) ? boardCache.meta.roster : []));
       const [navOpen, setNavOpen] = React.useState(false); // 手机：状态筛选抽屉
       const [markingAll, setMarkingAll] = React.useState(false);
       const [unread, setUnread] = React.useState(() => ({
@@ -2075,9 +2077,19 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
 
       const refresh = React.useCallback(async () => {
         setError(null);
+        const cacheKey = `${filter}|${priorityFilter}`;
+        const cachedList = boardCache.itemsByKey.get(cacheKey);
+        if (cachedList) setItems(cachedList);
         try {
-          const meta = await call('meta');
-          await applyMetaSnapshot(meta);
+          const [meta, list] = await Promise.all([
+            call('meta'),
+            call('list', {
+              status: filter,
+              ...(priorityFilter !== 'all' ? { priority: priorityFilter } : {}),
+              limit: 100,
+            }),
+          ]);
+          void applyMetaSnapshot(meta);
           setStatuses(Array.isArray(meta.statuses) ? meta.statuses : ['open']);
           setTags(Array.isArray(meta.tags) ? meta.tags : (Array.isArray(meta.types) ? meta.types : []));
           setRoster(Array.isArray(meta.roster) ? meta.roster : []);
@@ -2089,13 +2101,10 @@ button:has(.is-unread):not(:has(> span + span)) .is-unread{right:3px;top:1px;tra
             for (const issue of (all.items || [])) c[issue.status] = (c[issue.status] || 0) + 1;
           }
           setCounts(c);
-          const list = await call('list', {
-            status: filter,
-            ...(priorityFilter !== 'all' ? { priority: priorityFilter } : {}),
-            limit: 100,
-          });
-          setItems(Array.isArray(list.items) ? list.items : []);
-        } catch (caught) { setError(caught); setItems([]); }
+          const nextItems = Array.isArray(list.items) ? list.items : [];
+          boardCache.itemsByKey.set(cacheKey, nextItems);
+          setItems(nextItems);
+        } catch (caught) { setError(caught); if (!cachedList) setItems([]); }
       }, [filter, priorityFilter]);
 
       React.useEffect(() => { refresh(); }, [refresh]);
