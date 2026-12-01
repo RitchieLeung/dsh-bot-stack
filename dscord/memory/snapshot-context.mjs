@@ -46,6 +46,21 @@ export function snapshotRequestMessages(messages) {
   return messages?.some(isRetiredSnapshot) ? messages.filter(message => !isRetiredSnapshot(message)) : messages;
 }
 
+/**
+ * Ephemerally attach the latest per-step memory snapshot to an outgoing LLM request
+ * without mutating the durable DSH session log (which otherwise appends compaction/prune
+ * + a full 250KB+ `request/header` with reason="series" on every single step).
+ */
+export function attachEphemeralSnapshot(messages, snapshot) {
+  if (!Array.isArray(messages)) return messages;
+  const cleaned = snapshotRequestMessages(messages);
+  if (!snapshot) return cleaned;
+  const alreadyPresent = cleaned.some(m => m === snapshot || (m?.source?.kind === 'knowledge-context' && m?.id && m.id === snapshot.id));
+  if (alreadyPresent) return cleaned;
+  const withoutLegacy = cleaned.filter(m => m?.source?.kind !== 'knowledge-context');
+  return [...withoutLegacy, snapshot];
+}
+
 /** Remove derived views from verified request envelopes and replace old
  * memory-only surface nodes. Their original events remain intact.
  * User replacements are legal both between turns and before step/start. The
