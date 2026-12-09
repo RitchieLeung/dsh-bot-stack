@@ -248,6 +248,7 @@ export class WorkCore {
           plain: { type: 'boolean', description: '对方不该看到技术内部信息时为 true：核心会拒绝带堆栈、异常类型、源码位置或日志原文的 reply 和交付文本文件，让工作者改写' },
           issueId: { type: 'string', description: '事务（issue）派工时填 issue 的 id：结果不再回某个房间消息，而是由事务模块把结果写回该 issue。同一事务的后续返工会尽量复用同一个后台工作者会话以保持热上下文。' },
           reuseTaskId: { type: 'string', description: '可选：非事务场景下，填之前已完成任务的编号以复用该工作者会话的热上下文继续修改，避免从零重读文件。' },
+          fresh: { type: 'boolean', description: '可选：设为 true 时强制开启全新后台工作者会话，不复用该事务之前的热会话（例如旧会话出错或需要干净上下文时使用）。' },
         },
         execute: args => this.dispatch(args) },
       { name: 'task_join', output,
@@ -302,7 +303,7 @@ export class WorkCore {
     ];
   }
 
-  async dispatch({ title, brief, deliverables, audience, plain, issueId, reuseTaskId }) {
+  async dispatch({ title, brief, deliverables, audience, plain, issueId, reuseTaskId, fresh }) {
     title = String(title || '').trim().slice(0, 120);
     brief = String(brief || '').trim();
     if (!title || !brief) return '需要 title 和 brief。';
@@ -334,7 +335,7 @@ export class WorkCore {
     if (!origin) return '现在没有要回复的消息，不能派工。若这是事务（issue）上的工作，派工时带上 issueId，结果会由事务模块写回该事务；宿主重启后结果不确定的任务不会自动重做；对方要重做时会再发消息。';
     const task = this.state.tasks[id] = { id, title, brief, ...(deliverables ? { deliverables: String(deliverables) } : {}),
       ...(audience ? { audience: String(audience).trim().slice(0, 500) } : {}), ...(plain === true ? { plain: true } : {}),
-      ...(reuseTaskId ? { reuseTaskId } : {}),
+      ...(reuseTaskId ? { reuseTaskId } : {}), ...(fresh === true ? { fresh: true } : {}),
       origin, inputFiles: origin?.files || [], createdAt: new Date().toISOString(), notified: false, toolCalls: 0 };
     mark(task, 'queued', 'front');
     if (origin?.exchangeId) this.contacts?.settle(origin.exchangeId, { status: 'dispatched', taskId: id });
@@ -383,12 +384,13 @@ export class WorkCore {
   }
 
   findStickyCandidate(task, wantedModel) {
+    if (task.fresh === true) return null;
     const now = Date.now();
     const issueKey = task.origin?.issueId ? String(task.origin.issueId).trim() : '';
     let candidate = issueKey ? this.state.stickyWorkers?.[issueKey] : null;
     if (!candidate && task.reuseTaskId) {
       const prev = this.state.tasks[task.reuseTaskId];
-      if (prev && ended(prev) && !prev.archived && prev.sessionId && prev.dir) {
+      if (prev && prev.status === 'done' && !prev.archived && prev.sessionId && prev.dir) {
         candidate = { sessionId: prev.sessionId, dir: prev.dir, model: prev.model || null, updatedAt: prev.finishedAt || prev.createdAt };
       }
     }
@@ -900,7 +902,7 @@ export class WorkCore {
       artifacts, finishedAt: new Date().toISOString(), notified: !notify });
     for (const key of ['doing', 'waiting', 'unread', 'busy']) delete task[key];
     const issueKey = task.origin?.issueId ? String(task.origin.issueId).trim() : '';
-    const keepSticky = Boolean(issueKey && status !== 'cancelled' && task.sessionId && task.dir);
+    const keepSticky = Boolean(issueKey && status === 'done' && task.sessionId && task.dir);
     if (keepSticky) {
       this.state.stickyWorkers ||= {};
       this.state.stickyWorkers[issueKey] = {
@@ -911,7 +913,7 @@ export class WorkCore {
         updatedAt: new Date().toISOString(),
       };
       await this.pruneStickyWorkers();
-    } else if (issueKey && status === 'cancelled' && this.state.stickyWorkers?.[issueKey]?.sessionId === task.sessionId) {
+    } else if (issueKey && status !== 'done' && this.state.stickyWorkers?.[issueKey]?.sessionId === task.sessionId) {
       delete this.state.stickyWorkers[issueKey];
     }
     await this.save();

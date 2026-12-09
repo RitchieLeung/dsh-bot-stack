@@ -376,12 +376,18 @@ export class LocalAgentAdapter extends LlmAdapter {
   sendInput(live, text, signal) {
     if (live.state !== 'idle') {
       if (live.spec.kind === 'acp') { live.queue.push(text); return }
+      const fallbackQueue = () => {
+        if (live.dead || signal?.aborted) return
+        if (live.state === 'idle') this.sendInput(live, text, signal)
+        else live.queue.push(text)
+      }
       const doSteer = () => {
+        if (typeof live.engine.steer !== 'function') { fallbackQueue(); return }
         try {
-          Promise.resolve(live.engine.steer?.(live.engineSession, text))
-            .catch(error => live.push({ type: 'error', error }))
-        } catch (error) {
-          live.push({ type: 'error', error })
+          Promise.resolve(live.engine.steer(live.engineSession, text))
+            .catch(() => fallbackQueue())
+        } catch {
+          fallbackQueue()
         }
       }
       if (live.compactPromise) {
@@ -564,7 +570,7 @@ function pickAllowOption(options, result) {
 
 // The replay a fresh CLI session stands up on: the system prompt, then the
 // recent messages rendered as text, newest first, always with the latest input.
-function renderReplay(messages, system) {
+export function renderReplay(messages, system) {
   const picked = []
   let used = 0
   // Fork: DSH injects runtime context (memory snapshots, tool notes) as user-role messages.
@@ -574,7 +580,11 @@ function renderReplay(messages, system) {
   const body = (messages ?? []).filter(message => message.role !== 'system' && !isContextMessage(message))
   const latest = body.at(-1)
   for (const message of [...body].reverse()) {
-    const line = `${sourceLabel(message)}: ${textOf(message.content).slice(0, 2_000)}`
+    const raw = textOf(message.content)
+    // Never truncate the latest input (e.g. a fresh worker's full task brief);
+    // only cap older replayed history messages.
+    const text = message === latest ? raw : raw.slice(0, 2_000)
+    const line = `${sourceLabel(message)}: ${text}`
     if (message === latest) { picked.unshift(line); used += line.length; continue }
     if (picked.length >= REPLAY_MESSAGES || used + line.length > REPLAY_BYTES) break
     picked.unshift(line)

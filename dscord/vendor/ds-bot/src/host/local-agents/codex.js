@@ -177,21 +177,36 @@ export class CodexEngine {
     await this.peer?.request('thread/inject_items', { threadId: thread.threadId, items: [{ type: 'developerMessage', text }] }, { timeout: 15_000 }).catch(() => {})
   }
 
-  async prompt(thread, blocks, { signal }) {
+  async prompt(thread, blocks, { signal, compactRetryMax = 15, compactRetryBaseMs = 2_000, compactRetryCapMs = 6_000 } = {}) {
     const peer = await this.ensure()
+    if (thread?.compactWaitPromise && !signal?.aborted) {
+      await Promise.race([
+        thread.compactWaitPromise.catch(() => {}),
+        new Promise(resolve => {
+          if (!signal) return
+          if (signal.aborted) { resolve(); return }
+          signal.addEventListener('abort', resolve, { once: true })
+        }),
+      ])
+    }
     const payload = {
       threadId: thread.threadId,
       input: blocks.map(block => block.type === 'image' ? { type: 'image', url: block.url ?? block.data } : { type: 'text', text: block.text ?? '' }),
     }
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    for (let attempt = 0; attempt <= compactRetryMax; attempt += 1) {
       try {
         const reply = await peer.request('turn/start', payload, { signal, timeout: 0 })
         thread.turnId = reply?.turn?.id ?? reply?.id
         return thread.turnId
       } catch (error) {
         const msg = String(error?.message || error || '')
-        if (attempt < 3 && !signal?.aborted && /ActiveTurnNotSteerable|turn_kind:\s*Compact/i.test(msg)) {
-          await new Promise(resolve => setTimeout(resolve, 2_000 * (attempt + 1)))
+        if (attempt < compactRetryMax && !signal?.aborted && /ActiveTurnNotSteerable|turn_kind:\s*Compact/i.test(msg)) {
+          const waitMs = Math.min(compactRetryBaseMs * (attempt + 1), compactRetryCapMs)
+          await new Promise(resolve => {
+            const t = setTimeout(resolve, waitMs)
+            t.unref?.()
+            if (signal) signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+          })
           continue
         }
         throw error
@@ -200,20 +215,30 @@ export class CodexEngine {
   }
 
   async steer(thread, text) {
-    await this.peer?.request('turn/steer', { threadId: thread.threadId, input: [{ type: 'text', text }] }, { timeout: 15_000 }).catch(() => {})
+    if (!this.peer || !thread?.threadId) throw new Error('codex thread is not active')
+    const params = {
+      threadId: thread.threadId,
+      ...(thread.turnId ? { expectedTurnId: thread.turnId } : {}),
+      input: [{ type: 'text', text }],
+    }
+    await this.peer.request('turn/steer', params, { timeout: 15_000 })
   }
 
-  async compact(thread) {
+  async compact(thread, { timeoutMs = 180_000 } = {}) {
     if (!this.peer || !thread?.threadId) return false
     if (thread.compacting) return false
     thread.compacting = true
     let resolveDone
     let timer
+    let finished = false
     const done = new Promise(resolve => { resolveDone = resolve })
+    thread.compactWaitPromise = done
     thread.compactDone = () => {
+      finished = true
       if (timer) { clearTimeout(timer); timer = undefined }
       thread.compacting = false
       thread.compactDone = undefined
+      if (thread.compactWaitPromise === done) thread.compactWaitPromise = undefined
       resolveDone?.()
     }
     try {
@@ -222,11 +247,15 @@ export class CodexEngine {
       // before allowing any new turn/start so Codex never throws ActiveTurnNotSteerable.
       await Promise.race([
         done,
-        new Promise(resolve => { timer = setTimeout(resolve, 90_000); timer.unref?.() }),
+        new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); timer.unref?.() }),
       ])
-      return true
+      return finished
     } finally {
-      thread.compactDone?.()
+      if (timer) { clearTimeout(timer); timer = undefined }
+      thread.compacting = false
+      thread.compactDone = undefined
+      if (thread.compactWaitPromise === done) thread.compactWaitPromise = undefined
+      resolveDone?.()
     }
   }
 
