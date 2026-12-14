@@ -225,3 +225,61 @@ test('WorkCore registers workerOwners on runtime so secrets can inherit owner Bo
   }
 });
 
+test('WorkCore defaults to unlimited front tool calls and injects elapsed-time reminder past frontRemindMinutes', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'workcore-elapsed-'));
+  const listeners = new Map();
+  const ctx = {
+    tools: { guard: () => () => {} },
+    on: (ev, fn) => { listeners.set(ev, fn); return () => listeners.delete(ev); },
+    sessionController: { async create() { return { sessionId: 'w-1' }; }, async selectModel() { return {}; }, async prompt() {} },
+  };
+  const core = new WorkCore({
+    ctx,
+    native: { runtime: { state: { prefs: {} } } },
+    node: { id: 'node-1', nativeBotId: 'bot-zy', directory: dir },
+    state: { tasks: {} },
+    save: async () => {},
+  });
+  core.frontSessions.add('front-1');
+  try {
+    // Default frontMaxToolCalls is 0 (no hard cap on tool call count).
+    for (let i = 0; i < 12; i++) {
+      assert.equal(core.guard({ name: 'bash', agent: { session: { id: 'front-1' } }, turn: 1 }), undefined);
+    }
+
+    const wrap = listeners.get('tools/execute');
+    assert.equal(typeof wrap, 'function');
+
+    // Within 10-minute default threshold -> lightweight timer line.
+    core.frontTurnStartedAt.set('front-1', Date.now() - 45_000);
+    const shortRes = await wrap(
+      { name: 'bash', agent: { session: { id: 'front-1' } } },
+      async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+    );
+    const shortText = shortRes.content.map(c => c.text).join('\n');
+    assert.match(shortText, /本轮前台已执行 .*建议上限 10 分钟/);
+    assert.doesNotMatch(shortText, /耗时提醒/);
+
+    // Beyond 10-minute threshold -> soft split reminder.
+    core.frontTurnStartedAt.set('front-1', Date.now() - 11 * 60_000);
+    const longRes = await wrap(
+      { name: 'bash', agent: { session: { id: 'front-1' } } },
+      async () => ({ content: [{ type: 'text', text: 'still working' }] }),
+    );
+    const longText = longRes.content.map(c => c.text).join('\n');
+    assert.match(longText, /\[耗时提醒\]/);
+    assert.match(longText, /dispatch_work/);
+
+    // FRONT_TOOLS (like issue_get) are not annotated.
+    const teamRes = await wrap(
+      { name: 'issue_get', agent: { session: { id: 'front-1' } } },
+      async () => ({ content: [{ type: 'text', text: '#24' }] }),
+    );
+    assert.equal(teamRes.content.length, 1);
+  } finally {
+    core.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+

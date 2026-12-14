@@ -1,6 +1,6 @@
 // Budget & auto-compaction helpers for local-agent CLI engines (Codex, Claude Code, ACP).
 export const DEFAULT_CONTEXT_WINDOW = 200_000
-export const DEFAULT_FRONT_MAX_TOOL_CALLS = 6
+export const DEFAULT_FRONT_MAX_TOOL_CALLS = 0
 export const DEFAULT_COMPACT_RATIO = 45
 export const DEFAULT_COMPACT_MAX_K = 120
 export const COMPACT_COOLDOWN_MS = 120_000

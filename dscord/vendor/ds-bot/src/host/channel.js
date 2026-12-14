@@ -196,9 +196,14 @@ export function install(rt) {
       else throw invalid('Compact max tokens must be 0 (unlimited) or a whole number from 32 to 500 (K tokens)')
     }
     if (body.frontMaxToolCalls !== undefined) {
-      if (body.frontMaxToolCalls === null || body.frontMaxToolCalls === 6) delete state.prefs.frontMaxToolCalls
+      if (body.frontMaxToolCalls === null || body.frontMaxToolCalls === 0) delete state.prefs.frontMaxToolCalls
       else if (Number.isInteger(body.frontMaxToolCalls) && body.frontMaxToolCalls >= 0 && body.frontMaxToolCalls <= 50) state.prefs.frontMaxToolCalls = body.frontMaxToolCalls
       else throw invalid('Front max tool calls must be a whole number from 0 to 50')
+    }
+    if (body.frontRemindMinutes !== undefined) {
+      if (body.frontRemindMinutes === null || body.frontRemindMinutes === 10) delete state.prefs.frontRemindMinutes
+      else if (Number.isInteger(body.frontRemindMinutes) && body.frontRemindMinutes >= 0 && body.frontRemindMinutes <= 120) state.prefs.frontRemindMinutes = body.frontRemindMinutes
+      else throw invalid('Front remind minutes must be a whole number from 0 to 120')
     }
     if (body.recallMaxChars !== undefined) {
       if (body.recallMaxChars === null || body.recallMaxChars === 12000) delete state.prefs.recallMaxChars

@@ -45,9 +45,18 @@ export const WORKER_DENY = new Set([
 export const CARD_TOOLS = new Set(['ask_user', 'ask_user_question', 'show_view']);
 export const CARD_REFUSAL = '这里是聊天，没有卡片界面。要问对方，就把问题直接写在这一轮的回复里；工作者用 work_ask。';
 export const FRONT_REFUSAL = '前台不直接做这件事。用 dispatch_work 把它交给工作者，然后告诉对方已经开始。';
-export const DEFAULT_FRONT_MAX_TOOL_CALLS = 6;
+export const DEFAULT_FRONT_MAX_TOOL_CALLS = 0;
+export const DEFAULT_FRONT_REMIND_MINUTES = 10;
 const STICKY_TTL_MS = 24 * 60 * 60_000;
 const MAX_STICKY_WORKERS = 5;
+
+export function formatElapsedZh(ms) {
+  const sec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  if (sec < 60) return `${sec}秒`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${min}分${rem}秒` : `${min}分钟`;
+}
 
 const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] };
 const textOf = message => (message?.content || []).filter(block => block.type === 'text').map(block => block.text).join('');
@@ -165,6 +174,7 @@ export class WorkCore {
     this.state.stickyWorkers ||= {};
     this.frontSessions = new Set();
     this.frontToolCounts = new Map();
+    this.frontTurnStartedAt = new Map();
     this.frontBusy = false;
     this.frontDoing = null;
     this.frontSince = null;
@@ -181,10 +191,15 @@ export class WorkCore {
     }
     this.disposeGuard = ctx.tools?.guard?.(exec => this.guard(exec));
     this.disposeTurnWatch = ctx.on?.('session/event', (session, event) => {
-      if (event?.type === 'turn/start' && session?.id && this.frontSessions.has(session.id)) {
+      if (!session?.id || !this.frontSessions.has(session.id)) return;
+      if (event?.type === 'turn/start') {
         this.frontToolCounts.delete(session.id);
+        this.frontTurnStartedAt.set(session.id, Date.now());
+      } else if (event?.type === 'turn/end') {
+        this.frontTurnStartedAt.delete(session.id);
       }
     });
+    this.disposeElapsedWatch = ctx.on?.('tools/execute', (exec, next) => this.wrapFrontToolElapsed(exec, next));
     if (node.nativeBotId) cores.set(node.nativeBotId, this);
   }
 
@@ -195,6 +210,38 @@ export class WorkCore {
     const pref = this.native?.runtime?.state?.prefs?.frontMaxToolCalls;
     if (Number.isInteger(pref) && pref >= 0 && pref <= 50) return pref;
     return DEFAULT_FRONT_MAX_TOOL_CALLS;
+  }
+
+  frontRemindMinutes() {
+    const pref = this.native?.runtime?.state?.prefs?.frontRemindMinutes;
+    if (Number.isInteger(pref) && pref >= 0 && pref <= 120) return pref;
+    return DEFAULT_FRONT_REMIND_MINUTES;
+  }
+
+  async wrapFrontToolElapsed(exec, next) {
+    const result = await next();
+    const id = exec?.agent?.session?.id ?? exec?.agent?.id;
+    if (!id || !this.frontSessions.has(id) || FRONT_TOOLS.has(exec?.name)) return result;
+    const remindMin = this.frontRemindMinutes();
+    if (remindMin <= 0 || result === null || typeof result !== 'object') return result;
+    const now = Date.now();
+    let startedAt = this.frontTurnStartedAt.get(id);
+    if (!startedAt) {
+      startedAt = now;
+      this.frontTurnStartedAt.set(id, startedAt);
+    }
+    const elapsedMs = Math.max(0, now - startedAt);
+    const elapsedText = formatElapsedZh(elapsedMs);
+    const note = elapsedMs >= remindMin * 60_000
+      ? `[耗时提醒] 本轮前台已连续执行 ${elapsedText}（超过建议时长 ${remindMin} 分钟）。若后续仍有多步修改、跑长测试或耗时排查，建议立即用 dispatch_work 分拆给后台工作者（主 Bot 请转交对应执行 Bot），避免长时间阻塞前台；若只剩最后 1–2 步收尾可直接完成。`
+      : `[本轮前台已执行 ${elapsedText} / 建议上限 ${remindMin} 分钟]`;
+    if (Array.isArray(result.content)) {
+      return { ...result, content: [...result.content, { type: 'text', text: `\n${note}` }] };
+    }
+    if (typeof result.content === 'string') {
+      return { ...result, content: `${result.content}\n${note}` };
+    }
+    return result;
   }
 
   guard(exec) {
@@ -1090,6 +1137,7 @@ export class WorkCore {
     this.timers.clear();
     this.disposeGuard?.();
     this.disposeTurnWatch?.();
+    this.disposeElapsedWatch?.();
     if (cores.get(this.node.nativeBotId) === this) cores.delete(this.node.nativeBotId);
   }
 }
