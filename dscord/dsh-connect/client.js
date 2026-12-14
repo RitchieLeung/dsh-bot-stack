@@ -23398,7 +23398,8 @@ function BudgetNumberRow({ label, hint, value, defVal, min, max, unit, onSave })
 function ContextBudgetSection({ prefs, actions, run: run2 }) {
   const ratio = Number.isInteger(prefs.compactRatio) ? prefs.compactRatio : 45;
   const maxK = Number.isInteger(prefs.compactMaxK) ? prefs.compactMaxK : 120;
-  const frontMax = Number.isInteger(prefs.frontMaxToolCalls) ? prefs.frontMaxToolCalls : 6;
+  const frontMax = Number.isInteger(prefs.frontMaxToolCalls) ? prefs.frontMaxToolCalls : 0;
+  const frontRemind = Number.isInteger(prefs.frontRemindMinutes) ? prefs.frontRemindMinutes : 10;
   const recallMax = Number.isInteger(prefs.recallMaxChars) ? prefs.recallMaxChars : 12000;
   const commitMaxK = (val) => {
     if (val === null) return run2(actions.setPrefs({ compactMaxK: null }));
@@ -23429,13 +23430,23 @@ function ContextBudgetSection({ prefs, actions, run: run2 }) {
       onSave: commitMaxK
     }),
     (0, import_react54.createElement)(BudgetNumberRow, {
+      label: "前台耗时软提醒",
+      value: frontRemind,
+      defVal: 10,
+      min: 0,
+      max: 120,
+      unit: "分钟",
+      hint: "默认 10 分钟；超时在工具结果中软提醒分拆给子 agent（0 关闭）",
+      onSave: (v) => run2(actions.setPrefs({ frontRemindMinutes: v }))
+    }),
+    (0, import_react54.createElement)(BudgetNumberRow, {
       label: "前台单轮执行工具上限",
       value: frontMax,
-      defVal: 6,
+      defVal: 0,
       min: 0,
       max: 50,
       unit: "次",
-      hint: "超限强制派子 agent（dispatch_work）；0 不限",
+      hint: "默认 0 不限次数；填 >0 则超限硬拦截并要求 dispatch_work",
       onSave: (v) => run2(actions.setPrefs({ frontMaxToolCalls: v }))
     }),
     (0, import_react54.createElement)(BudgetNumberRow, {
@@ -29096,7 +29107,8 @@ body[data-ds-dark-theme] .dscord-connect {
       const rows = [
         { key: 'compactRatio', label: '自动压缩比例', defVal: 45, min: 20, max: 90, unit: '%', hint: '20–90%，默认 45%' },
         { key: 'compactMaxK', label: '上下文绝对上限', defVal: 120, min: 0, max: 500, unit: 'K tokens', hint: '防 1M 模型膨胀；32–500，0 仅按比例' },
-        { key: 'frontMaxToolCalls', label: '前台单轮执行工具上限', defVal: 6, min: 0, max: 50, unit: '次', hint: '超限强制派子 agent（dispatch_work）；0 不限' },
+        { key: 'frontRemindMinutes', label: '前台耗时软提醒', defVal: 10, min: 0, max: 120, unit: '分钟', hint: '默认 10 分钟；超时软提醒分拆给子 agent（0 关闭）' },
+        { key: 'frontMaxToolCalls', label: '前台单轮执行工具上限', defVal: 0, min: 0, max: 50, unit: '次', hint: '默认 0 不限次数；填 >0 则超限硬拦截' },
         { key: 'recallMaxChars', label: '单次 recall 返回上限', defVal: 12000, min: 2000, max: 60000, unit: '字符', hint: '默认 12000，防单次记忆召回灌爆上下文' },
       ];
       const selectStyle = { padding: '4px 8px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l2, #d4d4d8)', background: 'var(--dsw-alias-bg-layer-1, transparent)', color: 'inherit', fontSize: 12.5, minWidth: 190, maxWidth: 260 };
