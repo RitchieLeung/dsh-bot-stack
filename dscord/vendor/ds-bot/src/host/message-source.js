@@ -1,14 +1,17 @@
 // Modified by DSCord: durable producer identity is separate from the model role.
 import { createHash } from 'node:crypto'
 
-const CONTEXT_KINDS = new Set(['runtime-context', 'knowledge-context', 'background-context', 'tool-context', 'workspace-instructions', 'skills', 'skill-catalog', 'compaction'])
+const CONTEXT_KINDS = new Set(['runtime-context', 'time-context', 'knowledge-context', 'background-context', 'tool-context', 'workspace-instructions', 'skills', 'skill-catalog', 'compaction'])
 const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value
 const clone = value => value === undefined ? undefined : sorted(JSON.parse(JSON.stringify(value)))
 
 export function isContextMessage(message) {
   const source = message?.source ?? {}
-  return CONTEXT_KINDS.has(source.kind) || source.actor?.kind === 'background' || source.actor?.kind === 'tool'
+  return CONTEXT_KINDS.has(source.kind)
+    || (typeof source.kind === 'string' && source.kind.endsWith('-context'))
+    || source.form === 'snapshot'
+    || source.actor?.kind === 'background' || source.actor?.kind === 'tool'
     || source.sender?.kind === 'background' || source.sender?.kind === 'tool'
     || source.input === 'context'
 }

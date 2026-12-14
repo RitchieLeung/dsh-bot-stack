@@ -64,10 +64,13 @@ test('renderReplay preserves full latest message without 2000-char truncation wh
   const latestBrief = `## 任务说明\n${'B'.repeat(9_500)}END_MARKER`;
   const out = renderReplay([
     { role: 'user', content: [{ type: 'text', text: older }] },
-    { role: 'user', content: [{ type: 'text', text: latestBrief }] },
+    { role: 'user', source: { kind: 'user', rpcId: 'rpc-1' }, content: [{ type: 'text', text: latestBrief }] },
+    { role: 'user', source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Current runtime context...' }] },
+    { role: 'user', source: { kind: 'time-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1' }] },
   ], 'sys');
-  assert.ok(out.includes('END_MARKER'), 'latest message must not be truncated');
+  assert.ok(out.includes('END_MARKER'), 'latest message must not be truncated even when followed by time-context snapshot');
   assert.ok(out.includes('B'.repeat(9_500)), 'full latest brief should remain intact');
+  assert.ok(!out.includes('Time sampled while preparing'), 'time-context snapshot must be filtered out of replay');
   assert.ok(!out.includes('A'.repeat(2_001)), 'older replayed messages remain capped at 2000 chars');
 });
 
@@ -180,3 +183,45 @@ test('WorkCore does not keep failed worker sessions sticky and honors fresh=true
     h.cleanup();
   }
 });
+
+test('WorkCore registers workerOwners on runtime so secrets can inherit owner Bot credentials', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'workcore-secret-owner-'));
+  const runtime = {};
+  const agents = new Map();
+  let coreRef = null;
+  const ctx = {
+    tools: { guard: () => () => {} },
+    on: () => () => {},
+    workspaceRegistry: { async archiveSession() {} },
+    sessionController: {
+      async create() {
+        const sessionId = 'worker-secret-1';
+        const registered = coreRef ? coreRef.workerTools(sessionId) : [];
+        agents.set(sessionId, {
+          session: { id: sessionId },
+          ctx: { tools: { register: d => registered.push(d), schemas: () => registered.map(d => ({ name: d.name })), restrict: () => {} } },
+        });
+        return { sessionId };
+      },
+      async selectModel({ provider, model }) { return { selected: { provider, model } }; },
+      async prompt() {},
+    },
+  };
+  const native = {
+    runtime,
+    async state() { return { mainBotIds: ['bot-main'], bots: [] }; },
+    async bot(id) { return { id, name: 'zhenying', model: 'deepseek-official/deepseek-flash', workerModel: 'codex-cli/gpt-6.1-sol' }; },
+    async agent(sid) { return agents.get(sid); },
+  };
+  const core = new WorkCore({ ctx, native, node: { id: 'node-1', nativeBotId: 'bot-zy', directory: dir }, state: { tasks: {} }, save: async () => {} });
+  coreRef = core;
+  core.frontSessions.add('front-1');
+  try {
+    await core.dispatch({ issueId: 'I-99', title: 'merge MR', brief: 'merge', audience: 'dev' });
+    assert.equal(runtime.workerOwners?.get('worker-secret-1'), 'bot-zy');
+  } finally {
+    core.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+

@@ -513,9 +513,30 @@ export function install(rt) {
     return ctx.llm.stream({ ...options, messages: fresh, ...(system !== undefined ? { system } : {}) })
   })
 
+  function resolveOwnerBotId(sessionId) {
+    if (!sessionId) return undefined
+    const direct = rt.selfOf(sessionId)
+    if (rt.botOf(direct) !== undefined) return direct
+    const owner = rt.workerOwners?.get(sessionId)
+    if (owner && rt.botOf(owner) !== undefined) return owner
+    return undefined
+  }
+
+  function secretEnvFor(sessionId) {
+    const botId = resolveOwnerBotId(sessionId)
+    if (botId === undefined) return {}
+    const values = {}
+    for (const secret of secrets.values()) {
+      if (!canUse(secret, botId)) continue
+      values[envName(secret.name)] = secret.value
+    }
+    return values
+  }
+
   function resolveEnv(execution) {
-    const botId = rt.selfOf(execution?.agent?.session?.header?.id ?? execution?.agent?.id)
-    if (rt.botOf(botId) === undefined) return {}
+    const sid = execution?.agent?.session?.header?.id ?? execution?.agent?.session?.id ?? execution?.agent?.id
+    const botId = resolveOwnerBotId(sid)
+    if (botId === undefined) return {}
     const command = typeof execution.arguments?.command === 'string' ? execution.arguments.command : ''
     const values = {}
     let used = false
@@ -577,6 +598,7 @@ export function install(rt) {
   Object.assign(rt, {
     secretsView,
     secretValue: name => secrets.get(name)?.value,
+    secretEnvFor,
     canUseSecret: (name, botId) => canUse(secrets.get(name), botId),
     secretEndpoint,
     forgetBotSecrets,

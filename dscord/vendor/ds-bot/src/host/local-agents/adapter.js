@@ -294,6 +294,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const openArgs = {
         cwd,
         mcp,
+        env: this.deps.envFor?.(sessionId),
         resumeId: live.cliSessionId,
         mode,
         model: options.model,

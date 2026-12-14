@@ -26,7 +26,7 @@ export class CodexEngine {
     return thread
   }
 
-  async ensure(mcp) {
+  async ensure(mcp, extraEnv) {
     if (this.peer !== undefined) return this.peer
     const bin = this.findExecutable(this.engine.command)
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.name} is not installed`), { code: 'NO_ADAPTER' })
@@ -35,11 +35,12 @@ export class CodexEngine {
     // app-server (the adapter keys engines by session) and the session's loopback
     // MCP server is injected on the command line, with its token in the env.
     const args = [...(this.engine.args ?? [])]
-    let env = cleanEnv(this.engine.env ?? {})
+    const mergedEnv = { ...(this.engine.env ?? {}), ...(extraEnv && typeof extraEnv === 'object' ? extraEnv : {}) }
     if (mcp?.url && mcp?.token) {
       args.push('-c', `mcp_servers.dsbot={url="${mcp.url}", bearer_token_env_var="DSBOT_MCP_TOKEN"}`)
-      env = cleanEnv({ ...(this.engine.env ?? {}), DSBOT_MCP_TOKEN: mcp.token })
+      mergedEnv.DSBOT_MCP_TOKEN = mcp.token
     }
+    const env = cleanEnv(mergedEnv)
     const child = spawn(bin, args, {
       env,
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -148,8 +149,8 @@ export class CodexEngine {
     return Promise.reject({ code: -32601, message: `method not found: ${method}` })
   }
 
-  async open(dshSessionId, { cwd, mcp, resumeId, mode, instructions, model }) {
-    const peer = await this.ensure(mcp)
+  async open(dshSessionId, { cwd, mcp, env, resumeId, mode, instructions, model }) {
+    const peer = await this.ensure(mcp, env)
     const thread = this.threadFor(dshSessionId)
     if (resumeId !== undefined) thread.threadId = resumeId
     const config = {

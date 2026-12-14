@@ -96,6 +96,7 @@ export function install(rt) {
       }
     },
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    envFor: sessionId => rt.secretEnvFor?.(sessionId) ?? {},
     toolsFor: (options) => {
       // Only DS Bot's own team tools cross the bridge; the CLI keeps its own.
       // 事务板（dsh-plugin-bot-issue）的执行人工具以及工作者汇报工具（work_report / work_ask）

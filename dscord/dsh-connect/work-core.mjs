@@ -441,6 +441,9 @@ export class WorkCore {
     }
 
     const nowIso = new Date().toISOString();
+    if (this.native?.runtime && this.node?.nativeBotId && sessionId) {
+      (this.native.runtime.workerOwners ??= new Map()).set(sessionId, this.node.nativeBotId);
+    }
     mark(task, 'running', 'core', { sessionId, dir, startedAt: nowIso, lastActivityAt: nowIso, ...(reused ? { reusedSession: true } : {}) });
     await this.save();
     agent ||= await this.native.agent(sessionId);
@@ -953,6 +956,7 @@ export class WorkCore {
     try {
       await registry.archiveSession(task.sessionId);
       task.archived = true;
+      this.native?.runtime?.workerOwners?.delete(task.sessionId);
       await this.save();
       return true;
     } catch {
