@@ -30,10 +30,15 @@ test('WorkCore.frontResultText prefixes worker reports and questions while keepi
   assert.match(frontQuestion, /^⚙️ \[工作者提问 · T-abc123\]\n\[task\.question\]/);
 });
 
-test('prompt.js includes audience label rules for own-chat replies', () => {
+test('prompt.js uses internal markers only for non-user replies and client.js collapses them', () => {
   const src = readFileSync(new URL('../vendor/ds-bot/src/host/prompt.js', import.meta.url), 'utf8');
-  assert.match(src, /💬 \*\*【对你说】\*\*/);
+  assert.match(src, /NO prefix or label/);
+  assert.match(src, /NEVER add a `💬 【对你说】`/);
   assert.match(src, /🤖 \*\*【→ <BotName>】\*\*/);
   assert.match(src, /⚙️ \*\*【→ 工作者】\*\*/);
   assert.match(src, /📌 \*\*【内部处理】\*\*/);
+
+  const clientSrc = readFileSync(new URL('../dsh-connect/client.js', import.meta.url), 'utf8');
+  assert.match(clientSrc, /installClassicInternalCollapse/);
+  assert.match(clientSrc, /data-dc-internal="1"/);
 });

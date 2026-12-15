@@ -29236,8 +29236,86 @@ body[data-ds-dark-theme] .dscord-connect {
       return h(IconPluginPinwheelOutlineRegular, { size });
     }
 
+    function installClassicInternalCollapse() {
+      if (typeof document === 'undefined' || !document.body) return () => {};
+      const STYLE_ID = 'dc-internal-collapse-style';
+      if (!document.getElementById(STYLE_ID)) {
+        const style = document.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = [
+          '[data-dc-user-prefix="1"]{display:none!important}',
+          '[data-dc-internal="1"]{display:block;cursor:pointer;margin:4px 0}',
+          '[data-dc-internal="1"]::before{content:"▸ " attr(data-dc-internal-label) " · 点击展开";display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:12px;line-height:1.5;color:var(--dsw-alias-text-tertiary,#71717a);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,0.08));border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,0.16));user-select:none;transition:background .15s}',
+          '[data-dc-internal="1"]:hover::before{background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,0.14))}',
+          '[data-dc-internal="1"]:not([data-dc-expanded="1"]) > *{display:none!important}',
+          '[data-dc-internal="1"][data-dc-expanded="1"]::before{content:"▾ " attr(data-dc-internal-label) " · 点击收起";margin-bottom:6px}',
+        ].join('\n');
+        document.head.appendChild(style);
+      }
+
+      const INTERNAL_RE = /^\s*(?:🤖\s*【→\s*([^】]+)】|⚙️\s*【→\s*工作者】|📌\s*【内部处理】)/;
+      const USER_PREFIX_ONLY_RE = /^\s*💬\s*【对你说】\s*$/;
+
+      const classifyLabel = (text) => {
+        const m = INTERNAL_RE.exec(text);
+        if (!m) return null;
+        if (m[1]) return `🤖 回复 ${m[1].trim()}`;
+        if (text.includes('工作者')) return '⚙️ 告知工作者';
+        return '📌 内部处理';
+      };
+
+      const scan = (root) => {
+        if (!root || root.nodeType !== 1) return;
+        const paragraphs = root.matches?.('p') ? [root] : Array.from(root.querySelectorAll?.('p') || []);
+        for (const p of paragraphs) {
+          if (p.closest('textarea, input, [contenteditable="true"], .dc-panel')) continue;
+          const text = (p.textContent || '').trim();
+          if (!text) continue;
+          if (USER_PREFIX_ONLY_RE.test(text)) {
+            if (p.dataset.dcUserPrefix !== '1') p.dataset.dcUserPrefix = '1';
+            continue;
+          }
+          const label = classifyLabel(text);
+          if (!label) continue;
+          const container = p.parentElement;
+          if (!container || container === document.body || container.closest('[data-dc-internal="1"]')) continue;
+          // Only collapse when this marker is the first meaningful child of its markdown block.
+          const firstEl = container.firstElementChild;
+          if (firstEl !== p) continue;
+          container.dataset.dcInternal = '1';
+          container.dataset.dcInternalLabel = label;
+        }
+      };
+
+      const onClick = (ev) => {
+        const target = ev.target?.closest?.('[data-dc-internal="1"]');
+        if (!target) return;
+        // When expanded, only toggle when clicking the top pill area or container itself (not links/text inside).
+        if (target.dataset.dcExpanded === '1' && ev.target !== target) return;
+        target.dataset.dcExpanded = target.dataset.dcExpanded === '1' ? '0' : '1';
+      };
+
+      document.addEventListener('click', onClick);
+      scan(document.body);
+      let pending = false;
+      const observer = new MutationObserver(() => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          scan(document.body);
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        document.removeEventListener('click', onClick);
+      };
+    }
+
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(localeNamespace, { zh, en }), 'dscord: dictionaries');
+      ctx.effect(() => installClassicInternalCollapse(), 'dscord: classic internal turn collapse');
       const t = ctx.locale.bind(localeNamespace);
       const connection = createConnectionModel(t);
       // The bundled Bot workspace shares DSCord's kernel API and identities.
